@@ -1,0 +1,71 @@
+name: sccache-s3-lru-e2e
+
+services:
+  seaweed:
+    image: chrislusf/seaweedfs:4.48
+    command:
+      - server
+      - -dir=/data
+      - -s3
+      - -s3.port=8333
+      - -volume.max=0
+      - -master.volumeSizeLimitMB=${VOLUME_SIZE_LIMIT_MB:-64}
+    environment:
+      AWS_ACCESS_KEY_ID: sccache
+      AWS_SECRET_ACCESS_KEY: sccache-local
+    ports:
+      - "127.0.0.1:${SEAWEED_S3_PORT:?set SEAWEED_S3_PORT}:8333"
+      - "127.0.0.1:${SEAWEED_FILER_PORT:?set SEAWEED_FILER_PORT}:8888"
+      - "127.0.0.1:${SEAWEED_MASTER_PORT:?set SEAWEED_MASTER_PORT}:9333"
+    volumes:
+      - seaweed-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8888/ && wget -q -O /dev/null http://127.0.0.1:9333/cluster/status"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  proxy:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    environment:
+      - LRU_LISTEN=0.0.0.0:8333
+      - LRU_ADMIN_LISTEN=0.0.0.0:9100
+      - LRU_UPSTREAM=http://seaweed:8333
+      - LRU_FILER=http://seaweed:8888
+      - LRU_MASTER=http://seaweed:9333
+      - LRU_BUCKET=sccache
+      - LRU_HIGH=${LRU_HIGH:-10GiB}
+      - LRU_LOW=${LRU_LOW:-8GiB}
+      - LRU_BATCH=${LRU_BATCH:-200}
+      - LRU_INTERVAL=${LRU_INTERVAL:-60s}
+      - LRU_VACUUM_THRESHOLD
+      - RUST_LOG=info
+    ports:
+      - "127.0.0.1:${PROXY_PORT:?set PROXY_PORT}:8333"
+      - "127.0.0.1:${ADMIN_PORT:?set ADMIN_PORT}:9100"
+    volumes:
+      - proxy-data:/data
+    depends_on:
+      seaweed:
+        condition: service_healthy
+
+  sccache-client:
+    profiles: ["client"]
+    build:
+      context: ./sccache-client
+    environment:
+      SCCACHE_BUCKET: sccache
+      SCCACHE_ENDPOINT: proxy:8333
+      SCCACHE_REGION: us-east-1
+      SCCACHE_S3_USE_SSL: "false"
+      SCCACHE_S3_KEY_PREFIX: sccache
+      AWS_ACCESS_KEY_ID: sccache
+      AWS_SECRET_ACCESS_KEY: sccache-local
+    depends_on:
+      - proxy
+
+volumes:
+  seaweed-data:
+  proxy-data:
