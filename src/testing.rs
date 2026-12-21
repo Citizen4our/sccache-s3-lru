@@ -1,4 +1,4 @@
-//! Test doubles. They are part of the library so integration tests can use them.
+//! Test doubles for integration tests.
 
 use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
@@ -16,10 +16,10 @@ use crate::key::ObjectKey;
 
 type DeleteHook = Box<dyn Fn(&ObjectKey) + Send + Sync>;
 
-/// In-memory `Backend`. Fields are public so tests can arrange and inspect it.
+/// In-memory [`Backend`] used by tests.
 #[derive(Default)]
 pub struct FakeBackend {
-    /// id -> (size, mtime_ns)
+    /// Storage ID to size and modification time.
     pub objects: Mutex<BTreeMap<String, (u64, i64)>>,
     pub failing: Mutex<HashSet<String>>,
     pub deleted: Mutex<Vec<String>>,
@@ -185,7 +185,7 @@ impl MockFiler {
             format!("{dir}/")
         };
 
-        // name -> Some((size, mtime)) for a file, None for a directory
+        // Name to file entry or directory marker.
         let mut children: BTreeMap<String, Option<(u64, String)>> = BTreeMap::new();
         for (path, (size, mtime)) in self.files.lock().unwrap().iter() {
             let Some(tail) = path.strip_prefix(&prefix) else {

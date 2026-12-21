@@ -7,8 +7,8 @@ use crate::support::stack::{Options, Stack};
 
 const MIB: u64 = 1024 * 1024;
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e04_a_64_mib_put_is_not_buffered_in_the_proxy() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();

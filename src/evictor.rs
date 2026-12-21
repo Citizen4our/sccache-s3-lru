@@ -10,10 +10,29 @@ use tokio::sync::{Mutex, Notify};
 use tracing as log;
 
 use crate::backend::Backend;
-use crate::blocking;
+use crate::config::ValidatedConfig;
 use crate::index::Index;
 use crate::key::ObjectKey;
 use crate::metrics::Metrics;
+
+/// Serializes eviction passes and reconcile scans.
+#[derive(Clone, Default)]
+pub struct PassGate {
+    inner: Arc<Mutex<()>>,
+}
+
+impl PassGate {
+    /// Creates a pass gate.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Runs `future` while holding the exclusive pass lock.
+    pub async fn run_exclusive<T>(&self, future: impl Future<Output = T>) -> T {
+        let _guard = self.inner.lock().await;
+        future.await
+    }
+}
 
 /// Statistics of one eviction pass.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -72,20 +91,23 @@ impl PassOptions {
 /// Settings that control the eviction watermarks and scheduling.
 #[derive(Clone, Debug)]
 pub struct EvictionSettings {
-    /// Size at which eviction starts.
-    pub high: u64,
+    high: u64,
+    low: u64,
+    batch: usize,
+    vacuum_threshold: Option<f64>,
+    interval: Duration,
+}
 
-    /// Size at which eviction stops.
-    pub low: u64,
-
-    /// Objects deleted per backend round.
-    pub batch: usize,
-
-    /// Optional master vacuum garbage threshold.
-    pub vacuum_threshold: Option<f64>,
-
-    /// Safety sweep interval.
-    pub interval: Duration,
+impl From<&ValidatedConfig> for EvictionSettings {
+    fn from(config: &ValidatedConfig) -> Self {
+        Self {
+            high: config.high,
+            low: config.low,
+            batch: config.batch,
+            vacuum_threshold: config.vacuum_threshold,
+            interval: config.interval,
+        }
+    }
 }
 
 /// Deletes the least recently used objects until the tracked size is at or below the target.
@@ -101,15 +123,11 @@ pub async fn run_pass<B: Backend>(
     let mut skip: HashSet<String> = HashSet::new();
 
     loop {
-        let index_ref = Arc::clone(index);
-        let total = blocking(move || index_ref.total_bytes()).await;
+        let total = index.total_bytes().await;
         if total <= options.target_bytes {
             break;
         }
-        let index_ref = Arc::clone(index);
-        let batch = options.batch;
-        let skip_query = skip.clone();
-        let candidates = match blocking(move || index_ref.oldest(batch, &skip_query)).await {
+        let candidates = match index.oldest(options.batch, &skip).await {
             Ok(candidates) => candidates,
             Err(e) => {
                 log::error!("Cannot read index: {e}");
@@ -122,34 +140,26 @@ pub async fn run_pass<B: Backend>(
         }
         let mut progressed = false;
         for entry in candidates {
-            let index_ref = Arc::clone(index);
-            let total = blocking(move || index_ref.total_bytes()).await;
-            if total <= options.target_bytes {
+            if index.total_bytes().await <= options.target_bytes {
                 break;
             }
             let _key_guard = index.lock_key(&entry.id).await;
-            let index_ref = Arc::clone(index);
-            let check_id = entry.id.clone();
-            let last_access = entry.last_access;
-            let unchanged =
-                match blocking(move || index_ref.is_unchanged(&check_id, last_access)).await {
-                    Ok(unchanged) => unchanged,
-                    Err(e) => {
-                        log::error!(id = %entry.id, "Cannot check index row: {e}");
-                        stats.errors += 1;
-                        skip.insert(entry.id);
-                        continue;
-                    }
-                };
+            let unchanged = match index.is_unchanged(&entry.id, entry.last_access).await {
+                Ok(unchanged) => unchanged,
+                Err(e) => {
+                    log::error!(id = %entry.id, "Cannot check index row: {e}");
+                    stats.errors += 1;
+                    skip.insert(entry.id);
+                    continue;
+                }
+            };
             // A hit or a new PUT since selection changed `last_access`: keep the object.
             if !unchanged {
                 progressed = true;
                 continue;
             }
             let Ok(key) = entry.id.parse::<ObjectKey>() else {
-                let index_ref = Arc::clone(index);
-                let remove_id = entry.id.clone();
-                match blocking(move || index_ref.remove(&remove_id)).await {
+                match index.remove(&entry.id).await {
                     Ok(_) => progressed = true,
                     Err(e) => {
                         log::error!(id = %entry.id, "Cannot remove invalid row: {e}");
@@ -160,22 +170,18 @@ pub async fn run_pass<B: Backend>(
                 continue;
             };
             match backend.delete(&key).await {
-                Ok(_) => {
-                    let index_ref = Arc::clone(index);
-                    let remove_id = entry.id.clone();
-                    match blocking(move || index_ref.remove(&remove_id)).await {
-                        Ok(_) => {
-                            stats.deleted_objects += 1;
-                            stats.deleted_bytes += entry.size;
-                            progressed = true;
-                        }
-                        Err(e) => {
-                            log::error!(id = %entry.id, "Cannot remove evicted row: {e}");
-                            stats.errors += 1;
-                            skip.insert(entry.id);
-                        }
+                Ok(_) => match index.remove(&entry.id).await {
+                    Ok(_) => {
+                        stats.deleted_objects += 1;
+                        stats.deleted_bytes += entry.size;
+                        progressed = true;
                     }
-                }
+                    Err(e) => {
+                        log::error!(id = %entry.id, "Cannot remove evicted row: {e}");
+                        stats.errors += 1;
+                        skip.insert(entry.id);
+                    }
+                },
                 Err(e) => {
                     log::warn!(id = %entry.id, "Delete failed: {e}");
                     stats.errors += 1;
@@ -188,7 +194,7 @@ pub async fn run_pass<B: Backend>(
         }
     }
 
-    metrics.record_pass(stats.deleted_objects, stats.deleted_bytes, stats.errors);
+    metrics.record_pass(&stats);
 
     if let (Some(threshold), true) = (options.vacuum_threshold, stats.deleted_bytes > 0) {
         tokio::time::sleep(options.vacuum_grace).await;
@@ -206,7 +212,7 @@ pub struct Evictor<B> {
     metrics: Arc<Metrics>,
     notify: Arc<Notify>,
     settings: EvictionSettings,
-    pass_lock: Arc<Mutex<()>>,
+    pass_gate: PassGate,
 }
 
 impl<B: Backend + 'static> Evictor<B> {
@@ -217,6 +223,7 @@ impl<B: Backend + 'static> Evictor<B> {
         metrics: Arc<Metrics>,
         notify: Arc<Notify>,
         settings: EvictionSettings,
+        pass_gate: PassGate,
     ) -> Self {
         Self {
             index,
@@ -224,13 +231,8 @@ impl<B: Backend + 'static> Evictor<B> {
             metrics,
             notify,
             settings,
-            pass_lock: Arc::new(Mutex::new(())),
+            pass_gate,
         }
-    }
-
-    /// Returns the lock that serializes eviction passes and reconcile scans.
-    pub fn lock_handle(&self) -> Arc<Mutex<()>> {
-        Arc::clone(&self.pass_lock)
     }
 
     /// Wakes the evictor when the tracked size passed the high watermark.
@@ -244,12 +246,18 @@ impl<B: Backend + 'static> Evictor<B> {
     ///
     /// Passes never overlap.
     pub async fn pass(&self, target_bytes: u64) -> PassStats {
-        let _guard = self.pass_lock.lock().await;
         let mut options = PassOptions::new(target_bytes, self.settings.batch);
         if let Some(threshold) = self.settings.vacuum_threshold {
             options = options.with_vacuum_threshold(threshold);
         }
-        run_pass(&self.index, &*self.backend, &self.metrics, &options).await
+        self.pass_gate
+            .run_exclusive(run_pass(
+                &self.index,
+                &*self.backend,
+                &self.metrics,
+                &options,
+            ))
+            .await
     }
 
     /// Waits for a wake-up (a `PUT` passed the high watermark) or the safety timer, then evicts.
@@ -261,9 +269,7 @@ impl<B: Backend + 'static> Evictor<B> {
                 () = self.notify.notified() => {}
                 () = tokio::time::sleep(self.settings.interval) => {}
             }
-            let index_ref = Arc::clone(&self.index);
-            let total = blocking(move || index_ref.total_bytes()).await;
-            if total > self.settings.high {
+            if self.index.total_bytes().await > self.settings.high {
                 self.pass(self.settings.low).await;
             }
         }
@@ -278,17 +284,17 @@ mod test {
 
     use tokio::sync::Notify;
 
-    use super::{EvictionSettings, Evictor, PassOptions, run_pass};
+    use super::{EvictionSettings, Evictor, PassGate, PassOptions, run_pass};
     use crate::index::Index;
     use crate::metrics::Metrics;
     use crate::testing::FakeBackend;
 
-    /// Five 100-byte objects `b/k1`..`b/k5`, `k1` the oldest.
+    /// Creates five 100-byte objects `b/k1`..`b/k5`, with `k1` the oldest.
     fn fixture() -> (Arc<Index>, Arc<FakeBackend>, Arc<Metrics>) {
         let index = Arc::new(Index::open_in_memory().unwrap());
         let items: Vec<(String, u64, i64)> = (1..=5).map(|n| (format!("b/k{n}"), 100, n)).collect();
         for (id, size, at) in &items {
-            index.record_put(id, *size, *at).unwrap();
+            index.record_put_sync(id, *size, *at).unwrap();
         }
         let refs: Vec<(&str, u64, i64)> = items
             .iter()
@@ -314,7 +320,7 @@ mod test {
             (stats.deleted_objects, stats.deleted_bytes, stats.errors),
             (3, 300, 0)
         );
-        assert_eq!(index.total_bytes(), 200);
+        assert_eq!(index.total_bytes_sync(), 200);
         assert_eq!(metrics.snapshot().evicted_objects, 3);
     }
 
@@ -329,7 +335,7 @@ mod test {
     #[tokio::test]
     async fn a_touched_entry_is_evicted_later() {
         let (index, backend, metrics) = fixture();
-        index.touch("b/k1", 99).unwrap();
+        index.touch_sync("b/k1", 99).unwrap();
         run_pass(&index, &*backend, &metrics, &options(250)).await;
         assert_eq!(backend.deleted_ids(), ["b/k2", "b/k3", "b/k4"]);
     }
@@ -342,7 +348,7 @@ mod test {
         assert_eq!(backend.deleted_ids(), ["b/k1", "b/k3", "b/k4"]);
         assert_eq!(stats.errors, 1);
         assert!(
-            index.is_unchanged("b/k2", 2).unwrap(),
+            index.is_unchanged_sync("b/k2", 2).unwrap(),
             "failed id stays in the index"
         );
         assert_eq!(metrics.snapshot().evict_errors, 1);
@@ -357,7 +363,7 @@ mod test {
         let stats = run_pass(&index, &*backend, &metrics, &options(0)).await;
         assert_eq!(stats.deleted_objects, 0);
         assert_eq!(stats.errors, 5);
-        assert_eq!(index.object_count(), 5);
+        assert_eq!(index.object_count_sync(), 5);
     }
 
     #[tokio::test]
@@ -366,12 +372,15 @@ mod test {
         let hook_index = Arc::clone(&index);
         *backend.on_delete.lock().unwrap() = Some(Box::new(move |key| {
             if key.id() == "b/k1" {
-                hook_index.touch("b/k2", 1_000).unwrap();
+                hook_index.touch_sync("b/k2", 1_000).unwrap();
             }
         }));
         run_pass(&index, &*backend, &metrics, &options(250)).await;
         assert_eq!(backend.deleted_ids(), ["b/k1", "b/k3", "b/k4"]);
-        assert!(index.touch("b/k2", 1_001).unwrap(), "k2 is still indexed");
+        assert!(
+            index.touch_sync("b/k2", 1_001).unwrap(),
+            "k2 is still indexed"
+        );
     }
 
     #[tokio::test]
@@ -380,7 +389,7 @@ mod test {
         backend.report_already_gone.store(true, Ordering::SeqCst);
         let stats = run_pass(&index, &*backend, &metrics, &options(250)).await;
         assert_eq!(stats.deleted_objects, 3);
-        assert_eq!(index.total_bytes(), 200);
+        assert_eq!(index.total_bytes_sync(), 200);
     }
 
     #[tokio::test]
@@ -392,7 +401,7 @@ mod test {
         run_pass(&index, &*backend, &metrics, &with_vacuum).await;
         assert_eq!(backend.vacuums.lock().unwrap().as_slice(), [0.3]);
 
-        run_pass(&index, &*backend, &metrics, &with_vacuum).await; // already at target
+        run_pass(&index, &*backend, &metrics, &with_vacuum).await; // Already at target.
         assert_eq!(backend.vacuums.lock().unwrap().len(), 1);
 
         let (index2, backend2, metrics2) = fixture();
@@ -415,6 +424,7 @@ mod test {
                 vacuum_threshold: None,
                 interval: Duration::from_secs(3600),
             },
+            PassGate::new(),
         ));
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(Arc::clone(&evictor).run(async move {
@@ -423,7 +433,7 @@ mod test {
 
         evictor.notify.notify_one();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while index.total_bytes() > 100 {
+            while index.total_bytes_sync() > 100 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

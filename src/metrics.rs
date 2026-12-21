@@ -16,6 +16,47 @@ pub struct Metrics {
     passes: AtomicU64,
 }
 
+impl Metrics {
+    /// Increments the tracked `PUT` counter.
+    pub fn inc_put(&self) {
+        self.puts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Increments the tracked hit counter.
+    pub fn inc_touch(&self) {
+        self.touches.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Increments the tracked `DELETE` counter.
+    pub fn inc_remove(&self) {
+        self.removes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records one completed eviction pass.
+    pub fn record_pass(&self, stats: &crate::evictor::PassStats) {
+        self.passes.fetch_add(1, Ordering::Relaxed);
+        self.evicted_objects
+            .fetch_add(stats.deleted_objects, Ordering::Relaxed);
+        self.evicted_bytes
+            .fetch_add(stats.deleted_bytes, Ordering::Relaxed);
+        self.evict_errors.fetch_add(stats.errors, Ordering::Relaxed);
+    }
+
+    /// Returns the current counter values.
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        MetricsSnapshot {
+            puts: read(&self.puts),
+            touches: read(&self.touches),
+            removes: read(&self.removes),
+            evicted_objects: read(&self.evicted_objects),
+            evicted_bytes: read(&self.evicted_bytes),
+            evict_errors: read(&self.evict_errors),
+            passes: read(&self.passes),
+        }
+    }
+}
+
 /// Snapshot of [`Metrics`] rendered by the admin status endpoint.
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct MetricsSnapshot {
@@ -39,45 +80,4 @@ pub struct MetricsSnapshot {
 
     /// Completed eviction passes.
     pub passes: u64,
-}
-
-impl Metrics {
-    /// Increments the tracked `PUT` counter.
-    pub fn inc_put(&self) {
-        self.puts.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Increments the tracked hit counter.
-    pub fn inc_touch(&self) {
-        self.touches.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Increments the tracked `DELETE` counter.
-    pub fn inc_remove(&self) {
-        self.removes.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Records one completed eviction pass.
-    pub fn record_pass(&self, deleted_objects: u64, deleted_bytes: u64, errors: u64) {
-        self.passes.fetch_add(1, Ordering::Relaxed);
-        self.evicted_objects
-            .fetch_add(deleted_objects, Ordering::Relaxed);
-        self.evicted_bytes
-            .fetch_add(deleted_bytes, Ordering::Relaxed);
-        self.evict_errors.fetch_add(errors, Ordering::Relaxed);
-    }
-
-    /// Returns the current counter values.
-    pub fn snapshot(&self) -> MetricsSnapshot {
-        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        MetricsSnapshot {
-            puts: read(&self.puts),
-            touches: read(&self.touches),
-            removes: read(&self.removes),
-            evicted_objects: read(&self.evicted_objects),
-            evicted_bytes: read(&self.evicted_bytes),
-            evict_errors: read(&self.evict_errors),
-            passes: read(&self.passes),
-        }
-    }
 }

@@ -56,7 +56,9 @@ pub async fn get(client: &Client, key: &str) -> Option<Vec<u8>> {
 
 pub async fn head_len(client: &Client, key: &str) -> Option<u64> {
     match client.head_object().bucket(BUCKET).key(key).send().await {
-        Ok(output) => Some(u64::try_from(output.content_length().unwrap_or(0)).unwrap_or(0)),
+        Ok(output) => {
+            Some(u64::try_from(output.content_length().unwrap_or_default()).unwrap_or_default())
+        }
         Err(err)
             if err
                 .as_service_error()
@@ -78,7 +80,7 @@ pub async fn delete(client: &Client, key: &str) {
         .unwrap_or_else(|err| panic!("delete {key}: {err:?}"));
 }
 
-/// Every object in the bucket as `(key, size)`, sorted by key.
+/// Lists every object in the bucket as `(key, size)`, sorted by key.
 pub async fn list_all(client: &Client) -> Vec<(String, u64)> {
     let mut pages = client
         .list_objects_v2()
@@ -90,7 +92,7 @@ pub async fn list_all(client: &Client) -> Vec<(String, u64)> {
         for object in page.contents() {
             found.push((
                 object.key().unwrap_or_default().to_owned(),
-                u64::try_from(object.size().unwrap_or(0)).unwrap_or(0),
+                u64::try_from(object.size().unwrap_or_default()).unwrap_or_default(),
             ));
         }
     }
@@ -98,7 +100,7 @@ pub async fn list_all(client: &Client) -> Vec<(String, u64)> {
     found
 }
 
-/// Independent check: the S3 listing straight from SeaweedFS must equal the proxy's own totals.
+/// Checks that the S3 listing from SeaweedFS equals the proxy totals.
 pub async fn assert_index_matches_s3(stack: &Stack) {
     let seaweed = stack.seaweed_s3();
     let admin = stack.admin();

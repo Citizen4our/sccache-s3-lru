@@ -1,6 +1,7 @@
 //! CLI and environment configuration.
 
 use std::net::SocketAddr;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -9,11 +10,11 @@ use clap::Parser;
 use derive_more::{Display, Error};
 use reqwest::Url;
 
-/// Possible errors returned by [`Config::validate()`].
-#[derive(Debug, Display, Error, PartialEq, Eq)]
+/// Possible errors returned by configuration validation.
+#[derive(Debug, Display, Eq, Error, PartialEq)]
 pub enum ConfigError {
     /// Low watermark is not below high watermark.
-    #[display("low watermark {low} must be below high watermark {high}")]
+    #[display("low watermark `{low}` must be below high watermark `{high}`")]
     Watermarks {
         /// Low watermark in bytes.
         low: u64,
@@ -23,7 +24,7 @@ pub enum ConfigError {
     },
 
     /// Vacuum threshold is set without a master URL.
-    #[display("a vacuum threshold needs a master URL (--master)")]
+    #[display("a vacuum threshold needs a master URL (`--master`)")]
     VacuumNeedsMaster,
 
     /// Vacuum threshold is outside `(0, 1]`.
@@ -45,8 +46,8 @@ pub enum ConfigError {
         bucket: String,
     },
 
-    /// Endpoint URL is not a valid HTTP or HTTPS URL.
-    #[display("`{field}` must be an http or https URL")]
+    /// Endpoint URL is not a valid HTTP URL.
+    #[display("`{field}` must be an http URL without query or fragment")]
     Url {
         /// Field name.
         field: &'static str,
@@ -62,7 +63,12 @@ fn parse_interval(raw: &str) -> Result<Duration, String> {
 }
 
 fn valid_url(raw: &str) -> bool {
-    Url::parse(raw).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+    Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "http"
+            && url.host_str().is_some()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
 }
 
 /// Runtime settings.
@@ -79,15 +85,15 @@ pub struct Config {
     #[arg(long, env = "LRU_ADMIN_LISTEN", default_value = "127.0.0.1:9100")]
     pub admin_listen: SocketAddr,
 
-    /// Base URL of the SeaweedFS S3 endpoint.
+    /// HTTP base URL of the SeaweedFS S3 endpoint.
     #[arg(long, env = "LRU_UPSTREAM", default_value = "http://seaweed:8333")]
     pub upstream: String,
 
-    /// Base URL of the SeaweedFS filer used for listing and delete.
+    /// HTTP base URL of the SeaweedFS filer for listing and delete.
     #[arg(long, env = "LRU_FILER", default_value = "http://seaweed:8888")]
     pub filer: String,
 
-    /// Base URL of the SeaweedFS master, if any (vacuum only).
+    /// HTTP base URL of the SeaweedFS master for vacuum, if any.
     #[arg(long, env = "LRU_MASTER")]
     pub master: Option<String>,
 
@@ -115,7 +121,7 @@ pub struct Config {
     #[arg(long, env = "LRU_INTERVAL", default_value = "60s", value_parser = parse_interval)]
     pub interval: Duration,
 
-    /// Optional master vacuum garbage threshold in `(0, 1]`.
+    /// Master vacuum garbage threshold in `(0, 1]`, if any.
     #[arg(long, env = "LRU_VACUUM_THRESHOLD")]
     pub vacuum_threshold: Option<f64>,
 
@@ -124,13 +130,34 @@ pub struct Config {
     pub skip_reconcile: bool,
 }
 
+/// Configuration that passed validation.
+#[derive(Clone, Debug)]
+pub struct ValidatedConfig(Config);
+
+impl TryFrom<Config> for ValidatedConfig {
+    type Error = ConfigError;
+
+    fn try_from(config: Config) -> Result<Self, Self::Error> {
+        config.validate()?;
+        Ok(Self(config))
+    }
+}
+
+impl Deref for ValidatedConfig {
+    type Target = Config;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 impl Config {
     /// Checks that the settings are internally consistent.
     ///
     /// # Errors
     ///
     /// See [`ConfigError`] for details.
-    pub fn validate(&self) -> Result<(), ConfigError> {
+    fn validate(&self) -> Result<(), ConfigError> {
         if self.low >= self.high {
             return Err(ConfigError::Watermarks {
                 low: self.low,
@@ -271,6 +298,24 @@ mod test {
         );
         assert_eq!(
             parse(&["--master", "nope", "--vacuum-threshold", "0.3"]).validate(),
+            Err(ConfigError::Url { field: "master" })
+        );
+        assert_eq!(
+            parse(&["--upstream", "https://seaweed:8333"]).validate(),
+            Err(ConfigError::Url { field: "upstream" })
+        );
+        assert_eq!(
+            parse(&["--filer", "http://seaweed:8888?x=1"]).validate(),
+            Err(ConfigError::Url { field: "filer" })
+        );
+        assert_eq!(
+            parse(&[
+                "--master",
+                "http://seaweed:9333#frag",
+                "--vacuum-threshold",
+                "0.3"
+            ])
+            .validate(),
             Err(ConfigError::Url { field: "master" })
         );
     }

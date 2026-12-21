@@ -18,10 +18,11 @@ impl Admin {
     }
 
     pub async fn healthz(&self) -> bool {
-        match self.http.get(format!("{}/healthz", self.base)).send().await {
-            Ok(response) => response.status().is_success(),
-            Err(_) => false,
-        }
+        self.http
+            .get(format!("{}/healthz", self.base))
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
     }
 
     pub async fn status(&self) -> Value {

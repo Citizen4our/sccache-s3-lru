@@ -5,7 +5,6 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use fs_err as fs;
 use serde::{Deserialize, Serialize};
 use tracing as log;
 
@@ -42,18 +41,15 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> Json<Status> {
-    let index = Arc::clone(state.index());
-    let (total_bytes, objects, index_consistent) = blocking(move || {
-        let index_consistent = match index.verify_totals() {
-            Ok(consistent) => consistent,
-            Err(e) => {
-                log::error!("Index verification failed: {e}");
-                false
-            }
-        };
-        (index.total_bytes(), index.object_count(), index_consistent)
-    })
-    .await;
+    let index_consistent = match state.index().verify_totals().await {
+        Ok(consistent) => consistent,
+        Err(e) => {
+            log::error!("Index verification failed: {e}");
+            false
+        }
+    };
+    let total_bytes = state.index().total_bytes().await;
+    let objects = state.index().object_count().await;
     let peak_rss_kib = blocking(peak_rss_kib).await;
     Json(Status {
         total_bytes,

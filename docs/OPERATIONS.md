@@ -76,7 +76,7 @@ Limits are checked in policy code:
 - `LRU_LOW` must be below `LRU_HIGH`.
 - `LRU_BATCH` and `LRU_INTERVAL` must be greater than zero.
 - `LRU_BUCKET` must be non-empty and must not contain `/`.
-- Endpoint URLs must be HTTP or HTTPS.
+- Endpoint URLs must be HTTP URLs without query or fragment.
 - `LRU_VACUUM_THRESHOLD` must be in `(0, 1]` and requires `LRU_MASTER`.
 
 After changing environment values, recreate the proxy container:
@@ -139,15 +139,18 @@ docker compose cp proxy:/data/index.sqlite-shm ./index.sqlite-shm 2>/dev/null ||
 docker compose start proxy
 ```
 
-Restore the files while the proxy is stopped:
+Restore the files while the proxy is stopped. Remove stale WAL and shared-memory files first so they are not replayed against the restored database:
 
 ```bash
 docker compose stop proxy
+docker compose run --rm --entrypoint sh proxy -c 'rm -f /data/index.sqlite /data/index.sqlite-wal /data/index.sqlite-shm'
 docker compose cp ./index.sqlite proxy:/data/index.sqlite
+docker compose cp ./index.sqlite-wal proxy:/data/index.sqlite-wal 2>/dev/null || true
+docker compose cp ./index.sqlite-shm proxy:/data/index.sqlite-shm 2>/dev/null || true
 docker compose start proxy
 ```
 
-Reconcile repairs the index against the filer listing on startup.
+Reconcile repairs the index against the filer listing on startup. Restore all three files together from the same backup, or only `index.sqlite` after removing the stale WAL and shared-memory files.
 
 To reset the index, stop the proxy, remove `index.sqlite`, `index.sqlite-wal`, and `index.sqlite-shm` from the data volume, and start it again. Reconcile rebuilds rows from the existing bucket, ordered by the objects' SeaweedFS modification times.
 
@@ -169,7 +172,7 @@ SeaweedFS data and the proxy index volume persist across container recreation. T
 | `objects` stays zero | Confirm requests use path style `/<LRU_BUCKET>/<key>`, have no query string other than bare `x-id` parameters, and are not `CopyObject` or multipart. |
 | `reconcile.state` is `failed` | Check `LRU_FILER`, bucket existence, and SeaweedFS filer logs. The proxy retries every 5 seconds. |
 | `index_consistent` is false | The index file was modified externally or corrupted. Stop the proxy, back up and reset the index file, then let reconcile rebuild it. |
-| `evict_errors` rises | Check filer delete access and logs. Failed ids stay indexed and are skipped for the rest of that pass. |
+| `evict_errors` rises | Check filer delete access and logs. Failed IDs stay indexed and are skipped for the rest of that pass. |
 | Eviction runs but disk does not shrink | Configure `LRU_MASTER` and `LRU_VACUUM_THRESHOLD`; check SeaweedFS vacuum logs and volume garbage ratios. |
 | `PUT` passes the high watermark but no eviction happens | Check `LRU_HIGH`/`LRU_LOW`, `evict_errors`, and `/status` `counters.passes`. A pass with no successful deletes ends when no progress is possible. |
 | Reconcile removes rows unexpectedly | Only rows older than the reconcile scan start and absent from the filer listing are removed. Verify direct deletes outside the proxy and that `LRU_FILER` points at the same bucket. |
@@ -180,6 +183,6 @@ SeaweedFS data and the proxy index volume persist across container recreation. T
 - Requests use path-style addressing only.
 - One bucket is tracked per proxy (`LRU_BUCKET`).
 - Multipart uploads, bucket-level calls, `CopyObject`, and non-`x-id` query strings are not tracked.
-- The proxy does not implement TLS termination. Use a TLS terminator in front if S3 traffic must be encrypted in transit.
+- The proxy does not implement TLS termination and its HTTP client supports HTTP endpoint URLs only. Use a TLS terminator in front for client-facing encryption and expose SeaweedFS endpoints over trusted HTTP or a local TLS-terminating sidecar.
 - The admin listener has no authentication.
 - There is no TTL: an object is evicted only by size pressure or a manual `/evict` call.

@@ -6,11 +6,11 @@ fmt:
 lint:
     cargo clippy --all-targets -- -D warnings
 
-# Fast tests. The e2e tests are `#[ignore]`d and skipped here.
+# Fast tests. The E2E tests are `#[ignore]`d and skipped here.
 test:
     cargo test
 
-# Docker e2e suite. Needs Docker with the compose plugin.
+# Docker E2E suite. Needs Docker with the compose plugin.
 e2e:
     cargo test --test e2e -- --ignored --test-threads=1 --nocapture
 

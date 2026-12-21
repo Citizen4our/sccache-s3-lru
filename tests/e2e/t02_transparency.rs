@@ -5,8 +5,8 @@ fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|n| u8::try_from(n % 251).unwrap()).collect()
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e02_objects_read_through_the_proxy_equal_objects_read_directly() {
     let stack = Stack::start(Options::default()).await;
     stack.admin().wait_reconciled().await;
@@ -47,8 +47,8 @@ async fn e02_objects_read_through_the_proxy_equal_objects_read_directly() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e02b_a_bucket_level_call_and_another_bucket_pass_through_untracked() {
     let stack = Stack::start(Options::default()).await;
     stack.admin().wait_reconciled().await;

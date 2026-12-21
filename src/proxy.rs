@@ -10,7 +10,6 @@ use axum::response::{IntoResponse, Response};
 use futures_util::TryStreamExt as _;
 use tracing as log;
 
-use crate::blocking;
 use crate::index::{IndexError, now_ns};
 use crate::key::ObjectKey;
 use crate::state::AppState;
@@ -48,14 +47,25 @@ fn has_no_operation_query(query: Option<&str>) -> bool {
 
 /// Returns the object size of a `PUT`.
 ///
-/// Uses the decoded length when the client sent `x-amz-decoded-content-length`, else the bytes
-/// streamed.
+/// Uses `x-amz-decoded-content-length` only for `aws-chunked` requests, clamped to the streamed
+/// byte count. Other requests use the streamed byte count.
 pub fn put_size(headers: &HeaderMap, streamed: u64) -> u64 {
+    let aws_chunked = headers
+        .get("content-encoding")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|encoding| encoding.trim().eq_ignore_ascii_case("aws-chunked"))
+        });
+    if !aws_chunked {
+        return streamed;
+    }
     headers
         .get("x-amz-decoded-content-length")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(streamed)
+        .map_or(streamed, |decoded| decoded.min(streamed))
 }
 
 /// Forwards one request to SeaweedFS and tracks the index mutation.
@@ -94,6 +104,7 @@ pub async fn forward(State(state): State<Arc<AppState>>, request: Request) -> Re
     let upstream = match builder.send().await {
         Ok(upstream) => upstream,
         Err(e) => {
+            let e = e.without_url();
             log::warn!(path = %path, "Upstream request failed: {e}");
             return (StatusCode::BAD_GATEWAY, "upstream unavailable").into_response();
         }
@@ -130,31 +141,25 @@ async fn observe(
 ) {
     let id = key.id();
     let now = now_ns();
-    let index = Arc::clone(state.index());
-    let metrics = Arc::clone(state.metrics());
     let method = method.clone();
-    let task_id = id.clone();
-    let result = blocking(move || -> Result<Option<u64>, IndexError> {
-        match method {
-            Method::PUT if status.is_success() => {
-                metrics.inc_put();
-                index.record_put(&task_id, put_size, now)?;
-                Ok(Some(index.total_bytes()))
+    let result: Result<Option<u64>, IndexError> = match method {
+        Method::PUT if status.is_success() => {
+            state.metrics().inc_put();
+            match state.index().record_put(&id, put_size, now).await {
+                Ok(()) => Ok(Some(state.index().total_bytes().await)),
+                Err(e) => Err(e),
             }
-            Method::GET | Method::HEAD if status == StatusCode::OK => {
-                metrics.inc_touch();
-                index.touch(&task_id, now)?;
-                Ok(None)
-            }
-            Method::DELETE if status.is_success() => {
-                metrics.inc_remove();
-                index.remove(&task_id)?;
-                Ok(None)
-            }
-            _ => Ok(None),
         }
-    })
-    .await;
+        Method::GET | Method::HEAD if status == StatusCode::OK => {
+            state.metrics().inc_touch();
+            state.index().touch(&id, now).await.map(|_| None)
+        }
+        Method::DELETE if status.is_success() => {
+            state.metrics().inc_remove();
+            state.index().remove(&id).await.map(|_| None)
+        }
+        _ => Ok(None),
+    };
     match result {
         Ok(Some(total)) => state.evictor().wake_if_over_high(total),
         Ok(None) => {}

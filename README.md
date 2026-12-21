@@ -80,7 +80,7 @@ Every `LRU_*` variable has a matching CLI flag, such as `--high` for `LRU_HIGH`.
 | `LRU_VACUUM_THRESHOLD` | off | Master vacuum garbage threshold in `(0, 1]` |
 | `LRU_SKIP_RECONCILE` | `false` | Skip the startup reconcile (tests only) |
 
-`LRU_LOW` must be below `LRU_HIGH`. `LRU_BATCH` and `LRU_INTERVAL` must be greater than zero. `LRU_UPSTREAM`, `LRU_FILER`, and `LRU_MASTER` must be HTTP or HTTPS URLs. `LRU_BUCKET` must be non-empty and must not contain `/`. `LRU_VACUUM_THRESHOLD` requires `LRU_MASTER`.
+`LRU_LOW` must be below `LRU_HIGH`. `LRU_BATCH` and `LRU_INTERVAL` must be greater than zero. `LRU_UPSTREAM`, `LRU_FILER`, and `LRU_MASTER` must be HTTP URLs without query or fragment; HTTPS endpoints are not supported directly. `LRU_BUCKET` must be non-empty and must not contain `/`. `LRU_VACUUM_THRESHOLD` requires `LRU_MASTER`.
 
 ## Admin API
 
@@ -94,7 +94,7 @@ Every `LRU_*` variable has a matching CLI flag, such as `--high` for `LRU_HIGH`.
 - One tracked bucket (`LRU_BUCKET`).
 - Multipart uploads, bucket-level calls, `CopyObject`, and requests with a query string are not tracked. A bare `x-id` query from AWS SDKs is ignored because it carries no routing meaning.
 - A backend `DELETE` outside the proxy is found at the next restart (reconcile).
-- An overwrite replaces the recorded size. A hit never moves `last_access` backwards.
+- An overwrite replaces the recorded size. A hit never moves `last_access` backward.
 - No TTL.
 - Admin endpoints are unauthenticated; bind the admin listener to loopback or protect it with a reverse proxy.
 
@@ -104,7 +104,7 @@ Every `LRU_*` variable has a matching CLI flag, such as `--high` for `LRU_HIGH`.
 just test   # fast unit and integration tests, no Docker
 just lint   # clippy with warnings denied
 just fmt    # nightly rustfmt
-just e2e    # Docker e2e suite with SeaweedFS and real sccache
+just e2e    # Docker E2E suite with SeaweedFS and real sccache
 ```
 
 Set `E2E_KEEP=1` to keep the Compose stack after a test for debugging. `just e2e-up` and `just e2e-down` control the manual dev stack; the required port variables are `PROXY_PORT`, `ADMIN_PORT`, `SEAWEED_S3_PORT`, `SEAWEED_FILER_PORT`, and `SEAWEED_MASTER_PORT`.

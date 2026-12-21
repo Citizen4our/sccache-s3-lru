@@ -7,8 +7,8 @@ fn kib(count: usize) -> Vec<u8> {
     vec![5u8; count * 1024]
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e08_a_graceful_restart_keeps_the_queue() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -36,8 +36,8 @@ async fn e08_a_graceful_restart_keeps_the_queue() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e09_kill_minus_nine_keeps_committed_rows() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -58,8 +58,8 @@ async fn e09_kill_minus_nine_keeps_committed_rows() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e18_reconcile_removes_ghost_rows() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();

@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use sccache_s3_lru::app;
-use sccache_s3_lru::config::Config;
+use sccache_s3_lru::config::{Config, ValidatedConfig};
 use tokio::signal;
 use tokio::signal::unix::{SignalKind, signal as unix_signal};
 use tracing as log;
@@ -20,11 +20,13 @@ async fn main() -> ExitCode {
         )
         .init();
 
-    let config = Config::parse();
-    if let Err(e) = config.validate() {
-        log::error!("Invalid configuration: {e}");
-        return ExitCode::from(2);
-    }
+    let config = match ValidatedConfig::try_from(Config::parse()) {
+        Ok(config) => config,
+        Err(e) => {
+            log::error!("Invalid configuration: {e}");
+            return ExitCode::from(2);
+        }
+    };
 
     let shutdown = async {
         let mut term = unix_signal(SignalKind::terminate()).expect("install `SIGTERM` handler");

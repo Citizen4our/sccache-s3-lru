@@ -9,7 +9,7 @@ use derive_more::{Display, Error, From};
 use tokio::sync::watch;
 use tracing as log;
 
-use crate::config::{Config, ConfigError};
+use crate::config::{ConfigError, ValidatedConfig};
 use crate::index::{Index, IndexError};
 use crate::reconcile::run_until_done;
 use crate::state::{AppState, InitError};
@@ -18,19 +18,17 @@ use crate::{admin, proxy};
 /// Possible errors returned when running the proxy and admin listeners.
 #[derive(Debug, Display, Error, From)]
 pub enum RunError {
-    /// The configuration failed validation.
-    #[display("{_0}")]
+    /// Configuration failed validation.
     Config(#[from] ConfigError),
 
-    /// The SQLite index could not be opened.
+    /// SQLite index could not be opened.
     #[display("index: {_0}")]
     Index(#[from] IndexError),
 
-    /// The application state could not be built.
-    #[display("{_0}")]
+    /// Application state could not be built.
     Init(#[from] InitError),
 
-    /// A listener could not be bound.
+    /// Listener could not be bound.
     #[display("listen: {_0}")]
     Io(#[from] std::io::Error),
 }
@@ -46,11 +44,11 @@ pub fn proxy_router(state: Arc<AppState>) -> Router {
 ///
 /// See [`RunError`] for details.
 pub async fn run(
-    config: Config,
+    config: ValidatedConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), RunError> {
-    config.validate()?;
-    let index = Index::open(&config.db)?;
+    let db = config.db.clone();
+    let index = crate::blocking(move || Index::open(&db)).await?;
     let state = AppState::new(config, index)?;
 
     let proxy_listener = tokio::net::TcpListener::bind(state.config().listen).await?;
@@ -82,7 +80,7 @@ pub async fn run(
                     state.backend().as_ref(),
                     state.reconciler(),
                     Duration::from_secs(5),
-                    state.evictor().lock_handle(),
+                    state.pass_gate(),
                 ) => {}
                 () = async move {
                     _ = rx.wait_for(|stop| *stop).await;

@@ -7,8 +7,8 @@ fn kib(count: usize) -> Vec<u8> {
     vec![7u8; count * 1024]
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e05_hit_moves_an_object_to_the_back_of_the_queue() {
     let stack = Stack::start(Options {
         high: Some("10KiB".into()),
@@ -61,8 +61,8 @@ async fn e05_hit_moves_an_object_to_the_back_of_the_queue() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e06_a_miss_changes_nothing() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -77,8 +77,8 @@ async fn e06_a_miss_changes_nothing() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e07_an_overwrite_replaces_the_size() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -94,8 +94,8 @@ async fn e07_an_overwrite_replaces_the_size() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e17_manual_evict_to_zero_empties_the_bucket() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();

@@ -7,7 +7,7 @@ use derive_more::{Display, Error};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
 /// Error returned when an object key cannot be parsed.
-#[derive(Debug, Display, Error, Eq, PartialEq)]
+#[derive(Debug, Display, Eq, Error, PartialEq)]
 #[display("invalid object key")]
 pub struct ParseError;
 

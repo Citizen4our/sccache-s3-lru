@@ -19,8 +19,8 @@ async fn put_batch(client: &aws_sdk_s3::Client, range: std::ops::Range<usize>, f
     .await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e10_reconcile_reads_existing_objects_in_mtime_order_across_pages() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -57,8 +57,8 @@ async fn e10_reconcile_reads_existing_objects_in_mtime_order_across_pages() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e19_reconcile_retries_until_seaweed_is_back() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();

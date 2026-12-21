@@ -27,8 +27,8 @@ fn outcome(run: &str, from: usize, to: usize) -> (usize, usize) {
     (hits, misses)
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e15_sccache_fills_and_then_hits_through_the_proxy() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -53,8 +53,8 @@ async fn e15_sccache_fills_and_then_hits_through_the_proxy() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e14_eviction_keeps_what_sccache_just_used() {
     let stack = Stack::start(Options {
         interval: Some("3600s".into()),

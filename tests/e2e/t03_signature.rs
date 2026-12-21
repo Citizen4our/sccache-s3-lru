@@ -1,8 +1,8 @@
 use crate::support::s3;
 use crate::support::stack::{Options, Stack};
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e03_a_wrong_secret_is_rejected_by_seaweed_and_leaves_no_row() {
     let stack = Stack::start(Options::default()).await;
     stack.admin().wait_reconciled().await;

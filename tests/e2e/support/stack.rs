@@ -22,17 +22,6 @@ pub struct Options {
     pub interval: Option<String>,
 }
 
-pub struct Stack {
-    project: String,
-    root: PathBuf,
-    env: Vec<(String, String)>,
-    pub proxy_port: u16,
-    pub admin_port: u16,
-    pub seaweed_port: u16,
-    pub filer_port: u16,
-    pub master_port: u16,
-}
-
 fn free_ports(count: usize) -> Vec<u16> {
     let listeners: Vec<TcpListener> = (0..count)
         .map(|_| TcpListener::bind("127.0.0.1:0").expect("bind a free port"))
@@ -41,6 +30,15 @@ fn free_ports(count: usize) -> Vec<u16> {
         .iter()
         .map(|listener| listener.local_addr().expect("local addr").port())
         .collect()
+}
+
+pub struct Stack {
+    project: String,
+    root: PathBuf,
+    env: Vec<(String, String)>,
+    pub proxy_port: u16,
+    pub admin_port: u16,
+    pub seaweed_port: u16,
 }
 
 impl Stack {
@@ -74,13 +72,11 @@ impl Stack {
 
         let stack = Self {
             project: format!("slru{}-{stamp}", std::process::id()),
-            root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            root: env!("CARGO_MANIFEST_DIR").into(),
             env,
             proxy_port: ports[0],
             admin_port: ports[1],
             seaweed_port: ports[2],
-            filer_port: ports[3],
-            master_port: ports[4],
         };
         stack.compose(&["up", "-d", "--build", "--wait"]);
         stack.wait_proxy().await;
@@ -115,7 +111,11 @@ impl Stack {
             .expect("run docker")
     }
 
-    /// Runs `docker compose <args>` and returns stdout. Panics with stderr on failure.
+    /// Runs `docker compose <args>` and returns STDOUT.
+    ///
+    /// # Panics
+    ///
+    /// When the command fails.
     pub fn compose(&self, args: &[&str]) -> String {
         let output = self.compose_raw(&[], args);
         assert!(
@@ -158,10 +158,6 @@ impl Stack {
         format!("http://127.0.0.1:{}", self.proxy_port)
     }
 
-    pub fn filer_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.filer_port)
-    }
-
     async fn wait_proxy(&self) {
         let admin = self.admin();
         wait_until("proxy /healthz", Duration::from_secs(60), || async {
@@ -179,7 +175,7 @@ impl Stack {
         self.wait_proxy().await;
     }
 
-    /// Graceful restart (SIGTERM, then start).
+    /// Restarts the proxy gracefully with SIGTERM and waits for health.
     pub async fn restart_proxy(&self) {
         self.compose(&["restart", "proxy"]);
         self.wait_proxy().await;
@@ -205,7 +201,7 @@ impl Stack {
         .await;
     }
 
-    /// Disk use of the SeaweedFS data directory, in KiB.
+    /// Returns disk use of the SeaweedFS data directory in KiB.
     pub fn seaweed_disk_kib(&self) -> u64 {
         let out = self.compose(&["exec", "-T", "seaweed", "du", "-sk", "/data"]);
         out.split_whitespace()
@@ -214,7 +210,7 @@ impl Stack {
             .expect("du output")
     }
 
-    /// Runs the real sccache client image against the proxy. Returns stdout.
+    /// Runs the real sccache client image against the proxy and returns STDOUT.
     pub fn run_sccache(&self, args: &[&str]) -> String {
         let mut full = vec!["run", "--rm", "-T", "--build", "sccache-client"];
         full.extend_from_slice(args);
@@ -231,7 +227,7 @@ impl Stack {
 impl Drop for Stack {
     fn drop(&mut self) {
         if std::env::var_os("E2E_KEEP").is_some() {
-            log::warn!("`E2E_KEEP` set: leaving project {} running", self.project);
+            log::warn!(project = %self.project, "`E2E_KEEP` set: leaving project running");
             return;
         }
         _ = self.compose_raw(

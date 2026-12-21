@@ -1,8 +1,8 @@
 use crate::support::s3;
 use crate::support::stack::{Options, Stack};
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e01_stack_boots_and_the_proxy_tracks_a_put() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();

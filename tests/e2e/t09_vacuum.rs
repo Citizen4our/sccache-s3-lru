@@ -42,8 +42,8 @@ async fn put_thirty(stack: &Stack) {
     }
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e13a_eviction_plus_vacuum_returns_disk_space() {
     let stack = Stack::start(vacuum_options(Some("0.0001"))).await;
     let admin = stack.admin();
@@ -79,8 +79,8 @@ async fn e13a_eviction_plus_vacuum_returns_disk_space() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e13b_without_vacuum_the_disk_stays_full() {
     let stack = Stack::start(vacuum_options(None)).await;
     let admin = stack.admin();

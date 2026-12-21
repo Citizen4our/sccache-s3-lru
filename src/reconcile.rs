@@ -6,22 +6,19 @@ use std::time::Duration;
 
 use derive_more::{Display, Error, From};
 use serde::Serialize;
-use tokio::sync::Mutex as AsyncMutex;
 use tracing as log;
 
 use crate::backend::{Backend, BackendError};
-use crate::blocking;
+use crate::evictor::PassGate;
 use crate::index::{Index, IndexError, now_ns};
 
 /// Possible errors returned by a reconcile scan.
 #[derive(Debug, Display, Error, From)]
 pub enum ReconcileError {
     /// Listing the backend failed.
-    #[display("{_0}")]
     Backend(#[from] BackendError),
 
     /// Updating the index failed.
-    #[display("{_0}")]
     Index(#[from] IndexError),
 }
 
@@ -53,14 +50,9 @@ pub enum ReconcileStatus {
 
     /// Reconcile finished.
     Done {
-        /// Number of objects listed by the backend.
-        listed: u64,
-
-        /// Number of objects added to the index.
-        added: u64,
-
-        /// Number of ghost rows removed from the index.
-        pruned: u64,
+        /// Reconcile statistics.
+        #[serde(flatten)]
+        stats: ReconcileStats,
     },
 
     /// Reconcile failed and will be retried.
@@ -70,7 +62,7 @@ pub enum ReconcileStatus {
     },
 }
 
-/// Owns the reconcile status behind a private mutex.
+/// Reconcile status behind a private mutex.
 #[derive(Debug)]
 pub struct Reconciler {
     status: Mutex<ReconcileStatus>,
@@ -110,52 +102,39 @@ pub async fn run<B: Backend>(
     let started = now_ns();
     let listed = backend.list_all().await?;
     let mut seen = HashSet::with_capacity(listed.len());
-    let mut stats = ReconcileStats {
-        listed: u64::try_from(listed.len()).unwrap_or(u64::MAX),
-        ..ReconcileStats::default()
-    };
+    let mut items = Vec::with_capacity(listed.len());
     for object in listed {
         let id = object.key.id();
-        let upsert_id = id.clone();
-        let index_ref = Arc::clone(index);
-        let added =
-            blocking(move || index_ref.upsert_if_absent(&upsert_id, object.size, object.mtime_ns))
-                .await?;
-        if added {
-            stats.added += 1;
-        }
-        seen.insert(id);
+        seen.insert(id.clone());
+        items.push((id, object.size, object.mtime_ns));
     }
-    let index_ref = Arc::clone(index);
-    stats.pruned = blocking(move || index_ref.prune_missing(&seen, started)).await?;
-    Ok(stats)
+    let added = index.upsert_many(&items).await?;
+    let pruned = index.prune_missing(&seen, started).await?;
+    Ok(ReconcileStats {
+        listed: u64::try_from(items.len()).unwrap_or(u64::MAX),
+        added,
+        pruned,
+    })
 }
 
 /// Runs [`run()`] until it succeeds.
 ///
-/// Each failure is reported in `status` and retried after `retry`. The pass lock serializes
-/// reconcile attempts with eviction passes.
+/// Each failure is reported in the [`Reconciler`] status and retried after the provided
+/// [`Duration`]. The [`PassGate`] serializes reconcile attempts with eviction passes.
 pub async fn run_until_done<B: Backend>(
     index: &Arc<Index>,
     backend: &B,
     status: &Reconciler,
     retry: Duration,
-    lock: Arc<AsyncMutex<()>>,
+    gate: &PassGate,
 ) {
     loop {
         status.set(ReconcileStatus::Running);
-        let result = {
-            let _guard = lock.lock().await;
-            run(index, backend).await
-        };
+        let result = gate.run_exclusive(run(index, backend)).await;
         match result {
             Ok(stats) => {
                 log::info!(?stats, "Reconcile finished");
-                status.set(ReconcileStatus::Done {
-                    listed: stats.listed,
-                    added: stats.added,
-                    pruned: stats.pruned,
-                });
+                status.set(ReconcileStatus::Done { stats });
                 return;
             }
             Err(e) => {
@@ -176,19 +155,35 @@ mod test {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use tokio::sync::Mutex as AsyncMutex;
-
-    use super::{ReconcileStatus, Reconciler, run, run_until_done};
+    use super::{ReconcileStats, ReconcileStatus, Reconciler, run, run_until_done};
+    use crate::evictor::PassGate;
     use crate::index::Index;
     use crate::testing::FakeBackend;
 
     fn order(index: &Index) -> Vec<String> {
         index
-            .oldest(100, &HashSet::new())
+            .oldest_sync(100, &HashSet::new())
             .unwrap()
             .into_iter()
             .map(|e| e.id)
             .collect()
+    }
+
+    #[test]
+    fn done_status_serializes_stats_at_top_level() {
+        let status = ReconcileStatus::Done {
+            stats: ReconcileStats {
+                listed: 2,
+                added: 1,
+                pruned: 3,
+            },
+        };
+        let json = serde_json::to_value(&status).unwrap();
+
+        assert_eq!(json["state"], "done");
+        assert_eq!(json["listed"], 2);
+        assert_eq!(json["added"], 1);
+        assert_eq!(json["pruned"], 3);
     }
 
     #[tokio::test]
@@ -199,19 +194,19 @@ mod test {
         let stats = run(&index, &backend).await.unwrap();
         assert_eq!((stats.listed, stats.added, stats.pruned), (3, 3, 0));
         assert_eq!(order(&index), ["b/old", "b/mid", "b/new"]);
-        assert_eq!(index.total_bytes(), 21);
+        assert_eq!(index.total_bytes_sync(), 21);
     }
 
     #[tokio::test]
     async fn never_changes_an_existing_row() {
         let index = Arc::new(Index::open_in_memory().unwrap());
-        index.record_put("b/a", 10, i64::MAX - 1).unwrap();
+        index.record_put_sync("b/a", 10, i64::MAX - 1).unwrap();
         let backend = FakeBackend::with_objects(&[("b/a", 99, 1)]);
         let stats = run(&index, &backend).await.unwrap();
         assert_eq!(stats.added, 0);
-        assert_eq!(index.total_bytes(), 10);
+        assert_eq!(index.total_bytes_sync(), 10);
         assert_eq!(
-            index.oldest(1, &HashSet::new()).unwrap()[0].last_access,
+            index.oldest_sync(1, &HashSet::new()).unwrap()[0].last_access,
             i64::MAX - 1
         );
     }
@@ -219,33 +214,33 @@ mod test {
     #[tokio::test]
     async fn prunes_rows_the_backend_no_longer_lists() {
         let index = Arc::new(Index::open_in_memory().unwrap());
-        index.record_put("b/ghost", 4, 1).unwrap();
-        index.record_put("b/kept", 6, 1).unwrap();
+        index.record_put_sync("b/ghost", 4, 1).unwrap();
+        index.record_put_sync("b/kept", 6, 1).unwrap();
         let backend = FakeBackend::with_objects(&[("b/kept", 6, 1)]);
         let stats = run(&index, &backend).await.unwrap();
         assert_eq!(stats.pruned, 1);
         assert_eq!(order(&index), ["b/kept"]);
-        assert_eq!(index.total_bytes(), 6);
+        assert_eq!(index.total_bytes_sync(), 6);
     }
 
     #[tokio::test]
     async fn keeps_rows_written_after_the_scan_started() {
         let index = Arc::new(Index::open_in_memory().unwrap());
-        index.record_put("b/live", 5, i64::MAX).unwrap(); // newer than any scan start
+        index.record_put_sync("b/live", 5, i64::MAX).unwrap(); // Newer than any scan start.
         let backend = FakeBackend::default();
         let stats = run(&index, &backend).await.unwrap();
         assert_eq!(stats.pruned, 0);
-        assert_eq!(index.object_count(), 1);
+        assert_eq!(index.object_count_sync(), 1);
     }
 
     #[tokio::test]
     async fn a_backend_error_leaves_the_index_untouched() {
         let index = Arc::new(Index::open_in_memory().unwrap());
-        index.record_put("b/a", 1, 1).unwrap();
+        index.record_put_sync("b/a", 1, 1).unwrap();
         let backend = FakeBackend::default();
         backend.fail_list.store(true, Ordering::SeqCst);
         assert!(run(&index, &backend).await.is_err());
-        assert_eq!(index.object_count(), 1);
+        assert_eq!(index.object_count_sync(), 1);
     }
 
     #[tokio::test]
@@ -254,9 +249,9 @@ mod test {
         let backend = FakeBackend::with_objects(&[("b/a", 3, 1)]);
         backend.fail_list.store(true, Ordering::SeqCst);
         let status = Reconciler::new(ReconcileStatus::Pending);
-        let lock = Arc::new(AsyncMutex::new(()));
+        let gate = PassGate::new();
 
-        let driver = run_until_done(&index, &backend, &status, Duration::from_millis(10), lock);
+        let driver = run_until_done(&index, &backend, &status, Duration::from_millis(10), &gate);
         let flip = async {
             loop {
                 if matches!(status.snapshot(), ReconcileStatus::Failed { .. }) {
@@ -273,9 +268,11 @@ mod test {
         assert_eq!(
             status.snapshot(),
             ReconcileStatus::Done {
-                listed: 1,
-                added: 1,
-                pruned: 0
+                stats: ReconcileStats {
+                    listed: 1,
+                    added: 1,
+                    pruned: 0,
+                }
             }
         );
     }

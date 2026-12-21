@@ -7,8 +7,8 @@ use derive_more::{Display, Error, From};
 use tokio::sync::Notify;
 
 use crate::backend::FilerClient;
-use crate::config::{Config, ConfigError};
-use crate::evictor::{EvictionSettings, Evictor};
+use crate::config::{Config, ValidatedConfig};
+use crate::evictor::{EvictionSettings, Evictor, PassGate};
 use crate::index::Index;
 use crate::metrics::Metrics;
 use crate::reconcile::{ReconcileStatus, Reconciler};
@@ -16,18 +16,14 @@ use crate::reconcile::{ReconcileStatus, Reconciler};
 /// Possible errors returned when building the application state.
 #[derive(Debug, Display, Error, From)]
 pub enum InitError {
-    /// The configuration failed validation.
-    #[display("{_0}")]
-    Config(#[from] ConfigError),
-
-    /// The HTTP client could not be built.
+    /// HTTP client could not be built.
     #[display("http client: {_0}")]
     Client(#[from] reqwest::Error),
 }
 
 /// Shared state of the proxy and admin listeners.
 pub struct AppState {
-    config: Config,
+    config: ValidatedConfig,
     upstream: String,
     index: Arc<Index>,
     metrics: Arc<Metrics>,
@@ -35,6 +31,7 @@ pub struct AppState {
     backend: Arc<FilerClient>,
     evictor: Arc<Evictor<FilerClient>>,
     reconcile: Reconciler,
+    pass_gate: PassGate,
 }
 
 impl AppState {
@@ -43,8 +40,7 @@ impl AppState {
     /// # Errors
     ///
     /// See [`InitError`] for details.
-    pub fn new(config: Config, index: Index) -> Result<Arc<Self>, InitError> {
-        config.validate()?;
+    pub fn new(config: ValidatedConfig, index: Index) -> Result<Arc<Self>, InitError> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
@@ -57,19 +53,15 @@ impl AppState {
             config.master.as_deref(),
             &config.bucket,
         ));
-        let settings = EvictionSettings {
-            high: config.high,
-            low: config.low,
-            batch: config.batch,
-            vacuum_threshold: config.vacuum_threshold,
-            interval: config.interval,
-        };
+        let settings = EvictionSettings::from(&config);
+        let pass_gate = PassGate::new();
         let evictor = Arc::new(Evictor::new(
             Arc::clone(&index),
             Arc::clone(&backend),
             Arc::clone(&metrics),
             Arc::new(Notify::new()),
             settings,
+            pass_gate.clone(),
         ));
         let initial = if config.skip_reconcile {
             ReconcileStatus::Skipped
@@ -85,6 +77,7 @@ impl AppState {
             backend,
             evictor,
             reconcile: Reconciler::new(initial),
+            pass_gate,
         }))
     }
 
@@ -120,5 +113,9 @@ impl AppState {
 
     pub(crate) fn reconciler(&self) -> &Reconciler {
         &self.reconcile
+    }
+
+    pub(crate) fn pass_gate(&self) -> &PassGate {
+        &self.pass_gate
     }
 }

@@ -1,7 +1,5 @@
 //! Shared helpers for Docker end-to-end tests.
 
-#![expect(dead_code, reason = "helpers are shared by many test files")]
-
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -15,7 +13,7 @@ pub mod stack;
 ///
 /// # Panics
 ///
-/// Panics with `what` after `timeout`.
+/// When the timeout expires.
 pub async fn wait_until<T, F, Fut>(what: &str, timeout: Duration, mut probe: F) -> T
 where
     F: FnMut() -> Fut,

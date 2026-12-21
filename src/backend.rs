@@ -14,12 +14,12 @@ use crate::key::ObjectKey;
 /// Possible errors returned by backend operations.
 #[derive(Debug, Display, Error, From)]
 pub enum BackendError {
-    /// The request to the backend failed.
-    #[display("request to the backend failed: {_0}")]
+    /// Request to the backend failed.
+    #[display("request to the backend failed: `{_0}`")]
     Http(#[from] reqwest::Error),
 
-    /// The backend answered with an unexpected HTTP status.
-    #[display("the backend answered {status} for {what}")]
+    /// Backend answered with an unexpected HTTP status.
+    #[display("backend answered `{status}` for `{what}`")]
     Status {
         /// HTTP status code.
         status: u16,
@@ -28,22 +28,22 @@ pub enum BackendError {
         what: String,
     },
 
-    /// The backend response could not be decoded.
-    #[display("the backend sent a body this proxy cannot read: {_0}")]
+    /// Backend response could not be decoded.
+    #[display("backend sent a body this proxy cannot read: `{_0}`")]
     Decode(#[error(not(source))] String),
 
-    /// A required backend endpoint is not configured.
-    #[display("{_0} is not configured")]
+    /// Required backend endpoint is not configured.
+    #[display("`{_0}` is not configured")]
     NotConfigured(#[error(not(source))] &'static str),
 }
 
 /// Result of deleting an object from the backend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeleteOutcome {
-    /// The object was deleted.
+    /// Object was deleted.
     Deleted,
 
-    /// The object was already missing.
+    /// Object was already missing.
     AlreadyGone,
 }
 

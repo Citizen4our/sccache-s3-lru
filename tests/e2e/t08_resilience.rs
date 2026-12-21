@@ -6,8 +6,8 @@ use aws_sdk_s3::primitives::ByteStream;
 use crate::support::s3;
 use crate::support::stack::{Options, Stack};
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e11_two_hundred_parallel_requests_leave_a_consistent_index() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -48,8 +48,8 @@ async fn e11_two_hundred_parallel_requests_leave_a_consistent_index() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e12_a_dead_backend_gives_502_and_the_proxy_recovers() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
@@ -82,8 +82,8 @@ async fn e12_a_dead_backend_gives_502_and_the_proxy_recovers() {
     s3::assert_index_matches_s3(&stack).await;
 }
 
-#[tokio::test]
 #[ignore = "needs Docker; run with `just e2e`"]
+#[tokio::test]
 async fn e16_killing_the_proxy_mid_upload_leaves_no_phantom_row() {
     let stack = Stack::start(Options::default()).await;
     let admin = stack.admin();
