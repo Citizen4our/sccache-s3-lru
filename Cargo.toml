@@ -1,0 +1,31 @@
+[package]
+name = "sccache-s3-lru"
+edition = "2024"
+rust-version = "1.94.1"
+license = "MIT"
+publish = false
+description = "LRU eviction proxy for `sccache` on S3-compatible storage (SeaweedFS)."
+repository = "https://github.com/Citizen4our/sccache-s3-lru"
+
+[dependencies]
+axum = "0.8"
+bytesize = "2.9"
+clap = { version = "4.6", features = ["derive", "env"] }
+derive_more = { version = "2.1", features = ["display", "error", "from"] }
+fs = { package = "fs-err", version = "3.3" }
+futures-util = "0.3"
+humantime = "2.4"
+percent-encoding = "2.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "stream"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+time = { version = "0.3", features = ["parsing"] }
+tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+aws-sdk-s3 = "1.166"
+bytes = "1.12"
+tempfile = "3.27"
